@@ -1,0 +1,1 @@
+This project is a Python firewall simulation that generates random IP addresses and checks them against a predefined set of blocked addresses. It demonstrates basic firewall rule matching, default allow behavior, and random traffic generation in a simple command-line application.
