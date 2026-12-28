@@ -6,7 +6,9 @@ A lightweight command-line firewall simulation written in Python. Users create t
 
 - Interactive rule editor
 - Add, remove, list, and test firewall rules
-- Check entered addresses are valid IPv4 addresses
+- Use individual IPv4 addresses or CIDR ranges in firewall rules
+- Choose the most specific matching rule when ranges overlap
+- Keep the test-IP option limited to one IPv4 address
 - Save rules between runs in a JSON file
 - Simulate traffic against 12 randomly generated IP addresses
 - Default allow behavior for unmatched IP addresses
@@ -49,14 +51,16 @@ Select an option from the menu by entering its number and pressing **Enter**:
 
 ```text
 Choose an option: 2
-Enter IP address: 192.168.1.50
+Enter IPv4 address or CIDR range: 192.168.1.0/28
 Enter action (block/allow): block
-Rule added and saved: 192.168.1.50 -> block
+Rule added and saved: 192.168.1.0/28 -> block
 
 Choose an option: 4
-Enter IP address to test: 192.168.1.50
-IP: 192.168.1.50, Action: block
+Enter IP address to test: 192.168.1.5
+IP: 192.168.1.5, Action: block
 ```
+
+Firewall rules can be a single IPv4 address, such as `192.168.1.50`, or a range, such as `192.168.1.0/28`. When several rules match the same address, the smallest, most specific range decides the action. The test-IP option still asks for one IPv4 address, not a range.
 
 To view all configured rules, enter `1`:
 
@@ -75,7 +79,7 @@ For example, after adding two rules, the file looks like this:
 
 ```json
 {
-    "192.168.1.50": "block",
+    "192.168.1.0/28": "block",
     "192.168.1.60": "allow"
 }
 ```
@@ -86,9 +90,9 @@ You can use a text editor to look at the file or change its rules. Each IP addre
 
 1. When the program starts, it reads saved rules from `firewall_rules.json`. If that file does not exist yet, the rule list starts empty.
 2. When a user adds or removes a rule, the program saves the updated list to the JSON file.
-3. Before adding, removing, or testing a rule, the program checks that the entered address is a valid IPv4 address. Invalid input shows a message and returns to the menu.
-4. During a test or simulation, `check_firewall_rules()` compares an IP address with the configured rules.
-5. A matching rule returns `block` or `allow`; an unmatched address is allowed by default.
+3. Before adding or removing a rule, the program checks that it is a valid IPv4 address or CIDR range. The test-IP option checks for one valid IPv4 address.
+4. During a test or simulation, `check_firewall_rules()` checks whether the address belongs to each configured rule.
+5. If several rules match, the one with the most specific range wins. An unmatched address is allowed by default.
 
 ## Project Structure
 
@@ -104,11 +108,10 @@ You can use a text editor to look at the file or change its rules. Each IP addre
 
 - This is an educational simulation, not an operating-system or network firewall.
 - The random address generator uses a maximum host value of 20.
-- No protocol, port, priority, or CIDR rule support is currently implemented.
+- No protocol or port matching is currently implemented.
 
 ## Future Improvements
 
-- Support CIDR ranges
 - Add protocol and port matching
 - Add rule priorities and logging
 - Add automated tests
