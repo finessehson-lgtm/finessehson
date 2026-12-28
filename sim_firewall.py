@@ -40,18 +40,88 @@ def normalize_firewall_rule(rule):
     return str(network.network_address)
 
 
-def check_firewall_rules(ip, rules):
+def normalize_protocol(protocol):
+    if not isinstance(protocol, str):
+        return None
+    protocol = protocol.strip().lower()
+    if protocol in ("tcp", "udp", "any"):
+        return protocol
+    return None
+
+
+def normalize_port(port):
+    if isinstance(port, str):
+        port = port.strip().lower()
+        if port == "any":
+            return "any"
+        if not port.isdecimal():
+            return None
+        port = int(port)
+    elif isinstance(port, bool) or not isinstance(port, int):
+        return None
+
+    if 1 <= port <= 65535:
+        return port
+    return None
+
+
+def normalize_rule(rule):
+    if not isinstance(rule, dict):
+        return None
+
+    ip_range = normalize_firewall_rule(rule.get("ip"))
+    protocol = normalize_protocol(rule.get("protocol"))
+    port = normalize_port(rule.get("port"))
+    action = rule.get("action")
+    if action not in ("block", "allow"):
+        return None
+    if ip_range is None or protocol is None or port is None:
+        return None
+
+    return {
+        "ip": ip_range,
+        "protocol": protocol,
+        "port": port,
+        "action": action,
+    }
+
+
+def make_rule(ip_range, protocol="any", port="any", action="block"):
+    return {
+        "ip": ip_range,
+        "protocol": protocol,
+        "port": port,
+        "action": action,
+    }
+
+
+def check_firewall_rules(ip, protocol, port, rules):
     address = ipaddress.IPv4Address(ip)
-    best_prefix_length = -1
-    best_action = "allow"
+    for rule in rules:
+        network = parse_rule_network(rule["ip"])
+        protocol_matches = rule["protocol"] == "any" or rule["protocol"] == protocol
+        port_matches = rule["port"] == "any" or rule["port"] == port
+        if address in network and protocol_matches and port_matches:
+            return rule["action"]
+    return "allow"
 
-    for rule_ip, action in rules.items():
-        network = parse_rule_network(rule_ip)
-        if address in network and network.prefixlen >= best_prefix_length:
-            best_prefix_length = network.prefixlen
-            best_action = action
 
-    return best_action
+def backup_rules_file():
+    original_data = RULES_FILE.read_bytes()
+    backup_base = RULES_FILE.with_name(f"{RULES_FILE.name}.backup")
+    suffix = 0
+
+    while True:
+        if suffix == 0:
+            backup_path = backup_base
+        else:
+            backup_path = backup_base.with_name(f"{backup_base.name}.{suffix}")
+        try:
+            with backup_path.open("xb") as backup_file:
+                backup_file.write(original_data)
+            return backup_path
+        except FileExistsError:
+            suffix += 1
 
 
 def load_rules():
@@ -59,31 +129,55 @@ def load_rules():
         with RULES_FILE.open("r", encoding="utf-8") as file:
             firewall_rules = json.load(file)
     except FileNotFoundError:
-        firewall_rules = {
-            "192.168.1.1": "block",
-            "192.168.1.4": "block",
-            "192.168.1.9": "block",
-            "192.168.1.13": "block",
-            "192.168.1.16": "block",
-            "192.168.1.19": "block",
-            "192.168.1.25": "block",
-        }
+        firewall_rules = [
+            make_rule("192.168.1.1"),
+            make_rule("192.168.1.4"),
+            make_rule("192.168.1.9"),
+            make_rule("192.168.1.13"),
+            make_rule("192.168.1.16"),
+            make_rule("192.168.1.19"),
+            make_rule("192.168.1.25"),
+        ]
         save_rules(firewall_rules)
         return firewall_rules
 
-    if not isinstance(firewall_rules, dict):
+    if isinstance(firewall_rules, dict):
+        converted_rules = []
+        for original_position, (ip_range, action) in enumerate(firewall_rules.items()):
+            normalized_ip = normalize_firewall_rule(ip_range)
+            if normalized_ip is None or action not in ("block", "allow"):
+                raise SystemExit(
+                    f"{RULES_FILE.name} contains an invalid old-format firewall rule."
+                )
+            network = parse_rule_network(normalized_ip)
+            converted_rules.append(
+                (
+                    network.prefixlen,
+                    original_position,
+                    make_rule(normalized_ip, action=action),
+                )
+            )
+
+        converted_rules.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        firewall_rules = [entry[2] for entry in converted_rules]
+        backup_path = backup_rules_file()
+        save_rules(firewall_rules)
+        print(f"Old rules converted. Backup saved as {backup_path.name}.")
+        return firewall_rules
+
+    if not isinstance(firewall_rules, list):
         raise SystemExit(
-            f"{RULES_FILE.name} must contain IPv4 rules mapped to 'block' or 'allow'."
+            f"{RULES_FILE.name} must contain an ordered list of firewall rules."
         )
 
-    normalized_rules = {}
-    for rule, action in firewall_rules.items():
-        normalized_rule = normalize_firewall_rule(rule)
-        if normalized_rule is None or action not in ("block", "allow"):
+    normalized_rules = []
+    for rule in firewall_rules:
+        normalized_rule = normalize_rule(rule)
+        if normalized_rule is None:
             raise SystemExit(
-                f"{RULES_FILE.name} must contain IPv4 rules mapped to 'block' or 'allow'."
+                f"{RULES_FILE.name} contains an invalid firewall rule."
             )
-        normalized_rules[normalized_rule] = action
+        normalized_rules.append(normalized_rule)
 
     return normalized_rules
 
@@ -100,16 +194,30 @@ def list_rules(firewall_rules):
 
     print("\n================ FIREWALL RULES =================", flush=True)
     print(f"Total rules: {len(firewall_rules)}", flush=True)
-    for ip, action in firewall_rules.items():
-        print(f"  {ip}: {action}", flush=True)
+    for number, rule in enumerate(firewall_rules, start=1):
+        print(
+            f"  {number}. {rule['ip']} | {rule['protocol']} | "
+            f"port {rule['port']} | {rule['action']}",
+            flush=True,
+        )
     print("================================================", flush=True)
 
 
 def add_rule(firewall_rules):
     rule_input = input("Enter IPv4 address or CIDR range: ").strip()
-    rule = normalize_firewall_rule(rule_input)
-    if rule is None:
+    ip_range = normalize_firewall_rule(rule_input)
+    if ip_range is None:
         print("Invalid rule. Enter an IPv4 address or CIDR range.")
+        return
+
+    protocol = normalize_protocol(input("Enter protocol (tcp/udp/any): "))
+    if protocol is None:
+        print("Invalid protocol. Use tcp, udp, or any.")
+        return
+
+    port = normalize_port(input("Enter destination port (1-65535/any): "))
+    if port is None:
+        print("Invalid port. Use a number from 1 to 65535, or any.")
         return
 
     action = input("Enter action (block/allow): ").strip().lower()
@@ -117,24 +225,53 @@ def add_rule(firewall_rules):
         print("Invalid action. Use 'block' or 'allow'.")
         return
 
-    firewall_rules[rule] = action
+    try:
+        position = int(input(f"Enter rule position (1-{len(firewall_rules) + 1}): "))
+    except ValueError:
+        print("Invalid position. Enter a rule number in the displayed range.")
+        return
+    if not 1 <= position <= len(firewall_rules) + 1:
+        print("Invalid position. Enter a rule number in the displayed range.")
+        return
+
+    rule = make_rule(ip_range, protocol, port, action)
+    firewall_rules.insert(position - 1, rule)
     save_rules(firewall_rules)
-    print(f"Rule added and saved: {rule} -> {action}")
+    print(f"Rule added at position {position} and saved.")
 
 
 def remove_rule(firewall_rules):
-    rule_input = input("Enter IPv4 address or CIDR range to remove: ").strip()
-    rule = normalize_firewall_rule(rule_input)
-    if rule is None:
-        print("Invalid rule. Enter an IPv4 address or CIDR range.")
+    if not firewall_rules:
+        print("No firewall rules to remove.")
         return
 
-    if rule in firewall_rules:
-        del firewall_rules[rule]
-        save_rules(firewall_rules)
-        print(f"Rule removed and saved: {rule}")
-    else:
-        print(f"No rule found for {rule}.")
+    list_rules(firewall_rules)
+    try:
+        number = int(input("Enter the number of the rule to remove: "))
+    except ValueError:
+        print("Invalid rule number.")
+        return
+    if not 1 <= number <= len(firewall_rules):
+        print("No rule exists with that number.")
+        return
+
+    removed_rule = firewall_rules.pop(number - 1)
+    save_rules(firewall_rules)
+    print(f"Removed rule {number}: {removed_rule['ip']}.")
+
+
+def get_packet_protocol_and_port():
+    protocol = normalize_protocol(input("Enter protocol (tcp/udp): "))
+    if protocol not in ("tcp", "udp"):
+        print("Invalid protocol. Use tcp or udp.")
+        return None
+
+    port = normalize_port(input("Enter destination port (1-65535): "))
+    if not isinstance(port, int):
+        print("Invalid port. Enter a number from 1 to 65535.")
+        return None
+
+    return protocol, port
 
 
 def test_ip(firewall_rules):
@@ -143,17 +280,23 @@ def test_ip(firewall_rules):
         print("Invalid IPv4 address. Please enter a valid IPv4 address.")
         return
 
-    action = check_firewall_rules(ip, firewall_rules)
-    print(f"IP: {ip}, Action: {action}")
+    packet_details = get_packet_protocol_and_port()
+    if packet_details is None:
+        return
+    protocol, port = packet_details
+
+    action = check_firewall_rules(ip, protocol, port, firewall_rules)
+    print(f"IP: {ip}, Protocol: {protocol}, Port: {port}, Action: {action}")
 
 
 def run_simulation(firewall_rules):
     # Repeat the following steps 12 times.
     for _ in range(12):
         random_ip = generate_random_ip()
-        action = check_firewall_rules(random_ip, firewall_rules)
-        random_number = random.randint(10, 9999)
-        print(f"IP: {random_ip}, Action: {action}, Random Number: {random_number}")
+        protocol = random.choice(("tcp", "udp"))
+        port = random.randint(1, 65535)
+        action = check_firewall_rules(random_ip, protocol, port, firewall_rules)
+        print(f"IP: {random_ip}, Protocol: {protocol}, Port: {port}, Action: {action}")
 
 
 def main():
@@ -163,7 +306,7 @@ def main():
         print("\nFirewall Rule Editor")
         print("1. List rules")
         print("2. Add rule")
-        print("3. Remove rule")
+        print("3. Remove rule by number")
         print("4. Test IP address")
         print("5. Run traffic simulation")
         print("6. Exit")

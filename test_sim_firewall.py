@@ -20,73 +20,130 @@ class FirewallRuleTests(unittest.TestCase):
         self.rules_file_override.stop()
         self.temp_dir.cleanup()
 
-    def test_missing_file_creates_default_rules(self):
-        expected = {
-            "192.168.1.1": "block",
-            "192.168.1.4": "block",
-            "192.168.1.9": "block",
-            "192.168.1.13": "block",
-            "192.168.1.16": "block",
-            "192.168.1.19": "block",
-            "192.168.1.25": "block",
-        }
-
-        self.assertEqual(sim_firewall.load_rules(), expected)
-        self.assertTrue(self.rules_path.exists())
-
-    def test_existing_single_address_rule_still_loads_and_matches(self):
-        with self.rules_path.open("w", encoding="utf-8") as file:
-            json.dump({"192.168.1.1": "block"}, file)
-
+    def test_missing_file_creates_default_any_protocol_rules(self):
         rules = sim_firewall.load_rules()
 
-        self.assertEqual(rules, {"192.168.1.1": "block"})
-        self.assertEqual(sim_firewall.check_firewall_rules("192.168.1.1", rules), "block")
+        self.assertEqual(len(rules), 7)
+        self.assertTrue(all(rule["protocol"] == "any" for rule in rules))
+        self.assertTrue(all(rule["port"] == "any" for rule in rules))
+        self.assertTrue(all(rule["action"] == "block" for rule in rules))
+        self.assertTrue(self.rules_path.exists())
 
-    def test_cidr_rule_matches_addresses_in_range_only(self):
-        rules = {"192.168.1.0/28": "block"}
+    def test_first_matching_rule_wins_across_protocol_and_port(self):
+        rules = [
+            sim_firewall.make_rule("192.168.1.16/28", "tcp", 443, "allow"),
+            sim_firewall.make_rule("192.168.1.0/24", "any", "any", "block"),
+        ]
 
-        self.assertEqual(sim_firewall.check_firewall_rules("192.168.1.14", rules), "block")
-        self.assertEqual(sim_firewall.check_firewall_rules("192.168.1.20", rules), "allow")
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.17", "tcp", 443, rules),
+            "allow",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.17", "tcp", 80, rules),
+            "block",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.17", "udp", 443, rules),
+            "block",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.2.17", "tcp", 443, rules),
+            "allow",
+        )
 
-    def test_most_specific_matching_rule_wins(self):
-        rules = {
-            "192.168.1.16/28": "allow",
-            "192.168.1.17": "block",
-            "192.168.1.0/24": "block",
-        }
-
-        self.assertEqual(sim_firewall.check_firewall_rules("192.168.1.18", rules), "allow")
-        self.assertEqual(sim_firewall.check_firewall_rules("192.168.1.17", rules), "block")
-
-    def test_add_cidr_rule_normalizes_and_saves(self):
-        rules = {}
-        output = io.StringIO()
-        with patch("builtins.input", side_effect=["192.168.1.3/28", "block"]):
-            with contextlib.redirect_stdout(output):
+    def test_add_rule_inserts_at_selected_position_and_saves(self):
+        rules = [sim_firewall.make_rule("192.168.1.0/24", action="block")]
+        prompts = ["192.168.1.16/28", "tcp", "443", "allow", "1"]
+        with patch("builtins.input", side_effect=prompts):
+            with contextlib.redirect_stdout(io.StringIO()):
                 sim_firewall.add_rule(rules)
 
-        expected = {"192.168.1.0/28": "block"}
-        self.assertEqual(rules, expected)
+        self.assertEqual(rules[0]["ip"], "192.168.1.16/28")
+        self.assertEqual(rules[0]["protocol"], "tcp")
+        self.assertEqual(rules[0]["port"], 443)
         with self.rules_path.open("r", encoding="utf-8") as file:
-            self.assertEqual(json.load(file), expected)
-        self.assertEqual(sim_firewall.load_rules(), expected)
+            self.assertEqual(json.load(file), rules)
 
-    def test_remove_cidr_rule_by_equivalent_range_and_save(self):
-        rules = {"192.168.1.0/28": "block"}
-        sim_firewall.save_rules(rules)
-        with patch("builtins.input", return_value="192.168.1.3/28"):
+    def test_remove_rule_by_number_saves_remaining_order(self):
+        rules = [
+            sim_firewall.make_rule("192.168.1.0/24", action="block"),
+            sim_firewall.make_rule("192.168.2.0/24", action="allow"),
+        ]
+        with patch("builtins.input", return_value="2"):
             with contextlib.redirect_stdout(io.StringIO()):
                 sim_firewall.remove_rule(rules)
 
-        self.assertEqual(rules, {})
-        self.assertEqual(sim_firewall.load_rules(), {})
+        self.assertEqual([rule["ip"] for rule in rules], ["192.168.1.0/24"])
+        with self.rules_path.open("r", encoding="utf-8") as file:
+            self.assertEqual(json.load(file), rules)
 
-    def test_load_and_save_preserve_existing_and_cidr_rules(self):
-        expected = {
-            "192.168.1.1": "block",
-            "192.168.1.16/28": "allow",
-        }
+    def test_packet_test_uses_single_ip_protocol_and_port(self):
+        rules = [sim_firewall.make_rule("192.168.1.0/24", "tcp", 443, "block")]
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=["192.168.1.17", "tcp", "443"]):
+            with contextlib.redirect_stdout(output):
+                sim_firewall.test_ip(rules)
+
+        self.assertIn("Protocol: tcp, Port: 443, Action: block", output.getvalue())
+
+    def test_packet_test_rejects_a_cidr_instead_of_single_ip(self):
+        output = io.StringIO()
+        with patch("builtins.input", return_value="192.168.1.0/28"):
+            with contextlib.redirect_stdout(output):
+                sim_firewall.test_ip([])
+
+        self.assertIn("Invalid IPv4 address", output.getvalue())
+
+    def test_simulation_reports_protocol_and_destination_port(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            sim_firewall.run_simulation([])
+
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 12)
+        self.assertTrue(all("Protocol:" in line and "Port:" in line for line in lines))
+
+    def test_legacy_rules_are_backed_up_converted_and_sorted_by_specificity(self):
+        old_data = (
+            '{"192.168.1.0/24": "block", "192.168.1.16/28": "allow", '
+            '"192.168.1.17": "block"}\n'
+        ).encode("utf-8")
+        self.rules_path.write_bytes(old_data)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            rules = sim_firewall.load_rules()
+
+        self.assertEqual(
+            [rule["ip"] for rule in rules],
+            ["192.168.1.17", "192.168.1.16/28", "192.168.1.0/24"],
+        )
+        self.assertTrue(all(rule["protocol"] == "any" for rule in rules))
+        self.assertTrue(all(rule["port"] == "any" for rule in rules))
+        self.assertEqual(
+            self.rules_path.with_name("firewall_rules.json.backup").read_bytes(), old_data
+        )
+        self.assertIsInstance(json.loads(self.rules_path.read_text(encoding="utf-8")), list)
+
+    def test_migration_uses_an_unused_backup_name(self):
+        old_data = '{"192.168.1.1": "block"}'.encode("utf-8")
+        self.rules_path.write_bytes(old_data)
+        first_backup = self.rules_path.with_name("firewall_rules.json.backup")
+        first_backup.write_text("keep this backup", encoding="utf-8")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim_firewall.load_rules()
+
+        self.assertEqual(first_backup.read_text(encoding="utf-8"), "keep this backup")
+        self.assertEqual(
+            self.rules_path.with_name("firewall_rules.json.backup.1").read_bytes(), old_data
+        )
+
+    def test_ordered_rules_load_and_save_without_reordering(self):
+        expected = [
+            sim_firewall.make_rule("192.168.1.16/28", "tcp", 443, "allow"),
+            sim_firewall.make_rule("192.168.1.0/24", "any", "any", "block"),
+        ]
         with self.rules_path.open("w", encoding="utf-8") as file:
             json.dump(expected, file)
 
@@ -94,14 +151,6 @@ class FirewallRuleTests(unittest.TestCase):
         sim_firewall.save_rules(rules)
 
         self.assertEqual(sim_firewall.load_rules(), expected)
-
-    def test_test_ip_rejects_cidr_input(self):
-        output = io.StringIO()
-        with patch("builtins.input", return_value="192.168.1.0/28"):
-            with contextlib.redirect_stdout(output):
-                sim_firewall.test_ip({})
-
-        self.assertIn("Invalid IPv4 address", output.getvalue())
 
 
 if __name__ == "__main__":

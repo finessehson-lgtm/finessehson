@@ -7,10 +7,11 @@ A lightweight command-line firewall simulation written in Python. Users create t
 - Interactive rule editor
 - Add, remove, list, and test firewall rules
 - Use individual IPv4 addresses or CIDR ranges in firewall rules
-- Choose the most specific matching rule when ranges overlap
-- Keep the test-IP option limited to one IPv4 address
+- Match TCP, UDP, or any protocol and a destination port or any port
+- Apply rules in list order; the first matching rule wins
+- Choose where a new rule is inserted and remove rules by number
 - Save rules between runs in a JSON file
-- Simulate traffic against 12 randomly generated IP addresses
+- Simulate traffic with random IP addresses, protocols, and ports
 - Default allow behavior for unmatched IP addresses
 - Simple menu-based command-line interface
 - No external dependencies
@@ -41,7 +42,7 @@ Select an option from the menu by entering its number and pressing **Enter**:
 ```text
 1. List rules
 2. Add rule
-3. Remove rule
+3. Remove rule by number
 4. Test IP address
 5. Run traffic simulation
 6. Exit
@@ -52,15 +53,20 @@ Select an option from the menu by entering its number and pressing **Enter**:
 ```text
 Choose an option: 2
 Enter IPv4 address or CIDR range: 192.168.1.0/28
+Enter protocol (tcp/udp/any): tcp
+Enter destination port (1-65535/any): 443
 Enter action (block/allow): block
-Rule added and saved: 192.168.1.0/28 -> block
+Enter rule position (1-8): 1
+Rule added at position 1 and saved.
 
 Choose an option: 4
 Enter IP address to test: 192.168.1.5
-IP: 192.168.1.5, Action: block
+Enter protocol (tcp/udp): tcp
+Enter destination port (1-65535): 443
+IP: 192.168.1.5, Protocol: tcp, Port: 443, Action: block
 ```
 
-Firewall rules can be a single IPv4 address, such as `192.168.1.50`, or a range, such as `192.168.1.0/28`. When several rules match the same address, the smallest, most specific range decides the action. The test-IP option still asks for one IPv4 address, not a range.
+Rules can use one IPv4 address or a CIDR range. Each rule also sets a protocol (`tcp`, `udp`, or `any`), a destination port (`1` to `65535` or `any`), and an action (`block` or `allow`). Rules are checked from top to bottom, and the first rule matching all fields decides the result. The test-IP option takes one IPv4 address plus a TCP/UDP protocol and destination port.
 
 To view all configured rules, enter `1`:
 
@@ -73,48 +79,55 @@ Total rules: 1
 
 ## The Rules File
 
-The first time you add a rule, the program creates `firewall_rules.json` next to `sim_firewall.py`. This file is like a small notebook: it keeps your rules even after you close the program. When the program starts again, it reads the notebook and puts the rules back into the editor.
+Rules are saved in order in `firewall_rules.json` next to `sim_firewall.py`. Each rule is a small record with an IP or range, protocol, destination port, and action.
 
-For example, after adding two rules, the file looks like this:
+For example:
 
 ```json
-{
-    "192.168.1.0/28": "block",
-    "192.168.1.60": "allow"
-}
+[
+  {
+    "ip": "192.168.1.0/28",
+    "protocol": "tcp",
+    "port": 443,
+    "action": "block"
+  },
+  {
+    "ip": "192.168.1.60",
+    "protocol": "any",
+    "port": "any",
+    "action": "allow"
+  }
+]
 ```
 
-You can use a text editor to look at the file or change its rules. Each IP address is paired with an action: `block` or `allow`. The program saves changes when you add or remove a rule. If you delete the JSON file, the next run starts with an empty rule list again.
+The list order matters: a rule at the top gets checked first. When the program finds the old dictionary-style file, it first saves a backup named `firewall_rules.json.backup` (or the next unused numbered backup name), then converts old entries to rules with protocol and port set to `any`. Converted rules are ordered from most to least specific.
 
 ## How It Works
 
-1. When the program starts, it reads saved rules from `firewall_rules.json`. If that file does not exist yet, the rule list starts empty.
-2. When a user adds or removes a rule, the program saves the updated list to the JSON file.
-3. Before adding or removing a rule, the program checks that it is a valid IPv4 address or CIDR range. The test-IP option checks for one valid IPv4 address.
-4. During a test or simulation, `check_firewall_rules()` checks whether the address belongs to each configured rule.
-5. If several rules match, the one with the most specific range wins. An unmatched address is allowed by default.
+1. When the program starts, it reads its ordered rules from `firewall_rules.json`, or creates the default rules if the file is missing.
+2. Adding a rule inserts it at the chosen position; removing a rule uses its displayed number. Changes are saved to the JSON file.
+3. When an old dictionary-style file is found, the program makes a backup before converting its rules to the new format.
+4. For each packet, `check_firewall_rules()` checks IP range, protocol, and destination port in order. The first matching rule decides; if nothing matches, traffic is allowed.
 
 ## Project Structure
 
 ```text
 .
 ├── sim_firewall.py
+├── test_sim_firewall.py
 ├── README.md
-├── firewall_rules.json  (created when the first rule is saved)
+├── firewall_rules.json
 └── .gitignore
 ```
 
 ## Limitations
 
 - This is an educational simulation, not an operating-system or network firewall.
-- The random address generator uses a maximum host value of 20.
-- No protocol or port matching is currently implemented.
+- The random address generator uses a maximum host value of 30.
 
 ## Future Improvements
 
-- Add protocol and port matching
-- Add rule priorities and logging
-- Add automated tests
+- Add traffic logs and statistics
 - Create a graphical or web-based dashboard
 
 ## License
