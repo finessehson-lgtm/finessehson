@@ -1,8 +1,11 @@
 import csv
+import os
 from collections import Counter
 import ipaddress
 import json
 import random  # Used to generate random IP addresses and numbers.
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,6 +13,41 @@ from pathlib import Path
 RULES_FILE = Path(__file__).with_name("firewall_rules.json")
 LOG_FILE = Path(__file__).with_name("firewall_log.csv")
 COMMON_PORTS = (22, 23, 53, 80, 443)
+LOG_FIELDS = ("time", "IP", "protocol", "port", "action", "rule_number", "reason")
+
+
+class IpRateLimiter:
+    def __init__(self, clock=None, max_requests=5, window_seconds=10, block_seconds=60):
+        self.clock = clock or time.monotonic
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.block_seconds = block_seconds
+        self.request_times = {}
+        self.blocked_until = {}
+
+    def should_block(self, ip):
+        now = self.clock()
+        blocked_until = self.blocked_until.get(ip)
+        if blocked_until is not None:
+            if now < blocked_until:
+                return True
+            del self.blocked_until[ip]
+
+        timestamps = self.request_times.setdefault(ip, [])
+        timestamps[:] = [
+            timestamp
+            for timestamp in timestamps
+            if now - timestamp < self.window_seconds
+        ]
+        if len(timestamps) >= self.max_requests:
+            self.blocked_until[ip] = now + self.block_seconds
+            return True
+
+        timestamps.append(now)
+        return False
+
+
+RATE_LIMITER = IpRateLimiter()
 
 
 def generate_random_ip():
@@ -104,23 +142,68 @@ def check_firewall_rules(ip, protocol, port, rules):
     return get_firewall_decision(ip, protocol, port, rules)[0]
 
 
-def get_firewall_decision(ip, protocol, port, rules):
+def get_firewall_decision(ip, protocol, port, rules, rate_limiter=None):
     address = ipaddress.IPv4Address(ip)
+    action = "block"
+    matched_rule = "default"
     for rule_number, rule in enumerate(rules, start=1):
         network = parse_rule_network(rule["ip"])
         protocol_matches = rule["protocol"] == "any" or rule["protocol"] == protocol
         port_matches = rule["port"] == "any" or rule["port"] == port
         if address in network and protocol_matches and port_matches:
-            return rule["action"], rule_number
-    return "block", "default"
+            action = rule["action"]
+            matched_rule = rule_number
+            break
+
+    limiter = RATE_LIMITER if rate_limiter is None else rate_limiter
+    if limiter.should_block(ip):
+        return "block", matched_rule, "rate_limit"
+    return action, matched_rule, ""
 
 
-def log_decision(ip, protocol, port, action, rule_number):
-    fieldnames = ("time", "IP", "protocol", "port", "action", "rule_number")
+def ensure_log_schema():
+    if not LOG_FILE.exists() or LOG_FILE.stat().st_size == 0:
+        return
+
+    with LOG_FILE.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        existing_fields = reader.fieldnames
+        if existing_fields == list(LOG_FIELDS):
+            return
+        if not existing_fields:
+            return
+        old_rows = list(reader)
+
+    fieldnames = list(LOG_FIELDS)
+    fieldnames.extend(field for field in existing_fields if field not in fieldnames)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            newline="",
+            dir=LOG_FILE.parent,
+            prefix=f"{LOG_FILE.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction="ignore")
+            writer.writeheader()
+            for row in old_rows:
+                writer.writerow({field: row.get(field, "") for field in fieldnames})
+        os.replace(temporary_path, LOG_FILE)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def log_decision(ip, protocol, port, action, rule_number, reason=""):
+    ensure_log_schema()
     log_exists = LOG_FILE.exists() and LOG_FILE.stat().st_size > 0
 
     with LOG_FILE.open("a", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer = csv.DictWriter(file, fieldnames=LOG_FIELDS)
         if not log_exists:
             writer.writeheader()
         writer.writerow(
@@ -131,6 +214,7 @@ def log_decision(ip, protocol, port, action, rule_number):
                 "port": port,
                 "action": action,
                 "rule_number": rule_number,
+                "reason": reason,
             }
         )
 
@@ -363,11 +447,13 @@ def test_ip(firewall_rules):
         return
     protocol, port = packet_details
 
-    action, rule_number = get_firewall_decision(ip, protocol, port, firewall_rules)
-    log_decision(ip, protocol, port, action, rule_number)
+    action, rule_number, reason = get_firewall_decision(
+        ip, protocol, port, firewall_rules
+    )
+    log_decision(ip, protocol, port, action, rule_number, reason)
     print(
         f"IP: {ip}, Protocol: {protocol}, Port: {port}, Action: {action}, "
-        f"Rule: {rule_number}"
+        f"Rule: {rule_number}, Reason: {reason or '-'}"
     )
 
 
@@ -377,13 +463,33 @@ def run_simulation(firewall_rules):
         random_ip = generate_random_ip()
         protocol = random.choice(("tcp", "udp"))
         port = generate_random_port()
-        action, rule_number = get_firewall_decision(
+        action, rule_number, reason = get_firewall_decision(
             random_ip, protocol, port, firewall_rules
         )
-        log_decision(random_ip, protocol, port, action, rule_number)
+        log_decision(random_ip, protocol, port, action, rule_number, reason)
         print(
             f"IP: {random_ip}, Protocol: {protocol}, Port: {port}, "
-            f"Action: {action}, Rule: {rule_number}"
+            f"Action: {action}, Rule: {rule_number}, Reason: {reason or '-'}"
+        )
+
+
+def simulate_rate_limit_burst(firewall_rules):
+    ip = input("Enter source IPv4 address for the burst: ").strip()
+    if not is_valid_ipv4(ip):
+        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+        return
+
+    demo_rules = [make_rule(ip, "tcp", 443, "allow"), *firewall_rules]
+    rate_limiter = IpRateLimiter()
+    print("Sending 8 TCP requests to port 443 with a temporary, unsaved allow rule.")
+    for request_number in range(1, 9):
+        action, rule_number, reason = get_firewall_decision(
+            ip, "tcp", 443, demo_rules, rate_limiter
+        )
+        log_decision(ip, "tcp", 443, action, rule_number, reason)
+        print(
+            f"Request {request_number}: Action: {action}, Rule: {rule_number}, "
+            f"Reason: {reason or '-'}"
         )
 
 
@@ -398,7 +504,8 @@ def main():
         print("4. Test IP address")
         print("5. Run traffic simulation")
         print("6. Summarize firewall log")
-        print("7. Exit")
+        print("7. Simulate rate-limit burst")
+        print("8. Exit")
 
         choice = input("Choose an option: ").strip()
 
@@ -415,10 +522,12 @@ def main():
         elif choice == "6":
             summarize_log()
         elif choice == "7":
+            simulate_rate_limit_burst(firewall_rules)
+        elif choice == "8":
             print("Exiting firewall rule editor.")
             break
         else:
-            print("Invalid option. Choose a number from 1 to 7.")
+            print("Invalid option. Choose a number from 1 to 8.")
 
 # Run main() only when this file is executed directly.
 if __name__ == "__main__":

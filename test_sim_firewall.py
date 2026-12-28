@@ -17,10 +17,15 @@ class FirewallRuleTests(unittest.TestCase):
         self.log_path = Path(self.temp_dir.name) / "firewall_log.csv"
         self.rules_file_override = patch.object(sim_firewall, "RULES_FILE", self.rules_path)
         self.log_file_override = patch.object(sim_firewall, "LOG_FILE", self.log_path)
+        self.rate_limiter_override = patch.object(
+            sim_firewall, "RATE_LIMITER", sim_firewall.IpRateLimiter()
+        )
         self.rules_file_override.start()
         self.log_file_override.start()
+        self.rate_limiter_override.start()
 
     def tearDown(self):
+        self.rate_limiter_override.stop()
         self.log_file_override.stop()
         self.rules_file_override.stop()
         self.temp_dir.cleanup()
@@ -139,6 +144,7 @@ class FirewallRuleTests(unittest.TestCase):
         self.assertEqual(row["rule_number"], "1")
         self.assertEqual(row["IP"], "192.168.1.17")
         self.assertEqual(row["port"], "443")
+        self.assertEqual(row["reason"], "")
 
     def test_test_ip_logs_default_decision(self):
         with patch("builtins.input", side_effect=["203.0.113.8", "udp", "53"]):
@@ -149,6 +155,7 @@ class FirewallRuleTests(unittest.TestCase):
             row = next(csv.DictReader(file))
         self.assertEqual(row["action"], "block")
         self.assertEqual(row["rule_number"], "default")
+        self.assertEqual(row["reason"], "")
 
 
     def test_packet_test_rejects_a_cidr_instead_of_single_ip(self):
@@ -183,7 +190,8 @@ class FirewallRuleTests(unittest.TestCase):
         self.assertTrue(all(row["rule_number"] == "default" for row in rows))
         self.assertTrue(all(row["port"] == "80" for row in rows))
         self.assertEqual(
-            list(rows[0]), ["time", "IP", "protocol", "port", "action", "rule_number"]
+            list(rows[0]),
+            ["time", "IP", "protocol", "port", "action", "rule_number", "reason"],
         )
 
     def test_summary_handles_missing_empty_and_header_only_logs(self):
@@ -199,6 +207,100 @@ class FirewallRuleTests(unittest.TestCase):
                 with contextlib.redirect_stdout(output):
                     sim_firewall.summarize_log()
                 self.assertIn("No firewall log entries to summarize.", output.getvalue())
+
+    def test_rate_limit_blocks_sixth_request_and_expires_after_60_seconds(self):
+        class FakeClock:
+            now = 0.0
+
+            def __call__(self):
+                return self.now
+
+        clock = FakeClock()
+        limiter = sim_firewall.IpRateLimiter(clock=clock)
+        allow_rule = [sim_firewall.make_rule("203.0.113.8", "tcp", 443, "allow")]
+
+        for _ in range(5):
+            decision = sim_firewall.get_firewall_decision(
+                "203.0.113.8", "tcp", 443, allow_rule, limiter
+            )
+            self.assertEqual(decision, ("allow", 1, ""))
+
+        limited_decision = sim_firewall.get_firewall_decision(
+            "203.0.113.8", "tcp", 443, allow_rule, limiter
+        )
+        self.assertEqual(limited_decision, ("block", 1, "rate_limit"))
+        sim_firewall.log_decision("203.0.113.8", "tcp", 443, *limited_decision)
+
+        clock.now = 59.9
+        self.assertEqual(
+            sim_firewall.get_firewall_decision(
+                "203.0.113.8", "tcp", 443, allow_rule, limiter
+            ),
+            ("block", 1, "rate_limit"),
+        )
+        clock.now = 60.0
+        self.assertEqual(
+            sim_firewall.get_firewall_decision(
+                "203.0.113.8", "tcp", 443, allow_rule, limiter
+            ),
+            ("allow", 1, ""),
+        )
+
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            row = list(csv.DictReader(file))[-1]
+        self.assertEqual(row["reason"], "rate_limit")
+
+    def test_rate_limit_is_per_ip(self):
+        class FakeClock:
+            def __call__(self):
+                return 0.0
+
+        limiter = sim_firewall.IpRateLimiter(clock=FakeClock())
+        rules = [sim_firewall.make_rule("203.0.113.0/24", "any", "any", "allow")]
+        for _ in range(5):
+            sim_firewall.get_firewall_decision("203.0.113.8", "tcp", 443, rules, limiter)
+
+        self.assertEqual(
+            sim_firewall.get_firewall_decision("203.0.113.9", "tcp", 443, rules, limiter),
+            ("allow", 1, ""),
+        )
+
+    def test_burst_demo_shows_allow_then_rate_limit_and_logs_events(self):
+        output = io.StringIO()
+        with patch("builtins.input", return_value="203.0.113.8"):
+            with contextlib.redirect_stdout(output):
+                sim_firewall.simulate_rate_limit_burst([])
+
+        lines = output.getvalue().splitlines()[1:]
+        self.assertEqual(sum("Action: allow" in line for line in lines), 5)
+        self.assertEqual(sum("Reason: rate_limit" in line for line in lines), 3)
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(sum(row["reason"] == "rate_limit" for row in rows), 3)
+
+    def test_log_writer_preserves_old_rows_when_adding_reason_column(self):
+        legacy_fields = ["time", "IP", "protocol", "port", "action", "rule_number"]
+        with self.log_path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=legacy_fields)
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "time": "2026-12-28T12:00:00+00:00",
+                    "IP": "192.0.2.1",
+                    "protocol": "tcp",
+                    "port": 80,
+                    "action": "allow",
+                    "rule_number": 1,
+                }
+            )
+
+        sim_firewall.log_decision("192.0.2.2", "tcp", 443, "block", 2, "rate_limit")
+
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(rows[0]["reason"], "")
+        self.assertEqual(rows[1]["reason"], "rate_limit")
 
     def test_summary_counts_decisions_and_lists_top_five_blocked_items(self):
         blocked_events = [
@@ -259,7 +361,7 @@ class FirewallRuleTests(unittest.TestCase):
     def test_menu_option_shows_log_summary(self):
         output = io.StringIO()
         with patch.object(sim_firewall, "load_rules", return_value=[]):
-            with patch("builtins.input", side_effect=["6", "7"]):
+            with patch("builtins.input", side_effect=["6", "8"]):
                 with contextlib.redirect_stdout(output):
                     sim_firewall.main()
 
