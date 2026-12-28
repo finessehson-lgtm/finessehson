@@ -9,7 +9,7 @@ RULES_FILE = Path(__file__).with_name("firewall_rules.json")
 
 def generate_random_ip():
     # Build an IP address using a random number for the last section.
-    return f"192.168.1.{random.randint(0,20)}"
+    return f"192.168.1.{random.randint(0,30)}"
 
 
 def is_valid_ipv4(ip):
@@ -35,7 +35,17 @@ def load_rules():
         with RULES_FILE.open("r", encoding="utf-8") as file:
             firewall_rules = json.load(file)
     except FileNotFoundError:
-        return {}
+        firewall_rules = {
+            "192.168.1.1": "block",
+            "192.168.1.4": "block",
+            "192.168.1.9": "block",
+            "192.168.1.13": "block",
+            "192.168.1.16": "block",
+            "192.168.1.19": "block",
+            "192.168.1.25": "block",
+        }
+        save_rules(firewall_rules)
+        return firewall_rules
 
     if not isinstance(firewall_rules, dict) or any(
         not isinstance(ip, str) or action not in ("block", "allow")
