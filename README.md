@@ -1,5 +1,7 @@
 # Python Firewall Simulator
 
+[![Tests](https://github.com/finessehson-lgtm/finessehson/actions/workflows/tests.yml/badge.svg)](https://github.com/finessehson-lgtm/finessehson/actions/workflows/tests.yml)
+
 A lightweight command-line firewall simulation written in Python. Users create their own allow and block rules, which are saved in a local JSON file. The project also generates random IP addresses and demonstrates basic firewall rule matching and traffic simulation.
 
 ## Features
