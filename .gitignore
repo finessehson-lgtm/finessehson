@@ -3,3 +3,5 @@ __pycache__/
 *.log
 .venv/
 venv/
+firewall_log.csv
+firewall_rules.json.backup*

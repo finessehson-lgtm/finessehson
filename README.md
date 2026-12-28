@@ -11,7 +11,9 @@ A lightweight command-line firewall simulation written in Python. Users create t
 - Apply rules in list order; the first matching rule wins
 - Choose where a new rule is inserted and remove rules by number
 - Save rules between runs in a JSON file
+- Log tested and simulated decisions to CSV
 - Simulate traffic with random IP addresses, protocols, and ports
+- Favor common service ports in generated traffic
 - Default block behavior for unmatched traffic
 - Default TCP allow rules for ports 80 and 443 on `192.168.1.0/24`
 - Simple menu-based command-line interface
@@ -103,6 +105,12 @@ For example:
 
 The list order matters: a rule at the top gets checked first. When a new rules file is created, it starts with the seven individual blocked addresses, followed by TCP allow rules for ports 80 and 443 across `192.168.1.0/24`. The specific blocks come first, so they still block those addresses even on the allowed ports. If no rule matches, traffic is blocked.
 
+## Decision Log
+
+The **Test IP** option and every packet in the traffic simulation append a row to `firewall_log.csv`. Each row includes a UTC timestamp, IP address, protocol, destination port, decision, and the matching rule number. If no rule matches, the rule number is recorded as `default`.
+
+The simulation chooses one of the common ports `22`, `23`, `53`, `80`, or `443` 90% of the time. The remaining 10% uses a random port. The generated CSV log and rule-file backups are excluded from Git by `.gitignore`.
+
 When the program finds the old dictionary-style file, it first saves a backup named `firewall_rules.json.backup` (or the next unused numbered backup name), then converts old entries with protocol and port set to `any`. Existing ordered rule files are loaded without being rewritten.
 
 ## How It Works
@@ -111,6 +119,7 @@ When the program finds the old dictionary-style file, it first saves a backup na
 2. Adding a rule inserts it at the chosen position; removing a rule uses its displayed number. Changes are saved to the JSON file.
 3. When an old dictionary-style file is found, the program makes a backup before converting its rules to the new format.
 4. For each packet, `check_firewall_rules()` checks IP range, protocol, and destination port in order. The first matching rule decides; if nothing matches, traffic is blocked.
+5. Test and simulation decisions are appended to `firewall_log.csv`, including the matching rule number or `default`.
 
 ## Project Structure
 
@@ -120,6 +129,7 @@ When the program finds the old dictionary-style file, it first saves a backup na
 ├── test_sim_firewall.py
 ├── README.md
 ├── firewall_rules.json
+├── firewall_log.csv  (created when the first decision is logged)
 └── .gitignore
 ```
 

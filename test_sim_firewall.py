@@ -1,4 +1,5 @@
 import contextlib
+import csv
 import io
 import json
 import tempfile
@@ -13,10 +14,14 @@ class FirewallRuleTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.rules_path = Path(self.temp_dir.name) / "firewall_rules.json"
+        self.log_path = Path(self.temp_dir.name) / "firewall_log.csv"
         self.rules_file_override = patch.object(sim_firewall, "RULES_FILE", self.rules_path)
+        self.log_file_override = patch.object(sim_firewall, "LOG_FILE", self.log_path)
         self.rules_file_override.start()
+        self.log_file_override.start()
 
     def tearDown(self):
+        self.log_file_override.stop()
         self.rules_file_override.stop()
         self.temp_dir.cleanup()
 
@@ -129,6 +134,22 @@ class FirewallRuleTests(unittest.TestCase):
                 sim_firewall.test_ip(rules)
 
         self.assertIn("Protocol: tcp, Port: 443, Action: block", output.getvalue())
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            row = next(csv.DictReader(file))
+        self.assertEqual(row["rule_number"], "1")
+        self.assertEqual(row["IP"], "192.168.1.17")
+        self.assertEqual(row["port"], "443")
+
+    def test_test_ip_logs_default_decision(self):
+        with patch("builtins.input", side_effect=["203.0.113.8", "udp", "53"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                sim_firewall.test_ip([])
+
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            row = next(csv.DictReader(file))
+        self.assertEqual(row["action"], "block")
+        self.assertEqual(row["rule_number"], "default")
+
 
     def test_packet_test_rejects_a_cidr_instead_of_single_ip(self):
         output = io.StringIO()
@@ -140,12 +161,30 @@ class FirewallRuleTests(unittest.TestCase):
 
     def test_simulation_reports_protocol_and_destination_port(self):
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            sim_firewall.run_simulation([])
+        def fixed_choice(options):
+            if options == ("tcp", "udp"):
+                return "tcp"
+            return 80
+
+        with patch.object(sim_firewall.random, "random", return_value=0.5):
+            with patch.object(sim_firewall.random, "choice", side_effect=fixed_choice):
+                with patch.object(sim_firewall.random, "randint", return_value=9):
+                    with contextlib.redirect_stdout(output):
+                        sim_firewall.run_simulation([])
 
         lines = output.getvalue().splitlines()
         self.assertEqual(len(lines), 12)
         self.assertTrue(all("Protocol:" in line and "Port:" in line for line in lines))
+        self.assertTrue(all("Protocol: tcp, Port: 80" in line for line in lines))
+
+        with self.log_path.open("r", encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), 12)
+        self.assertTrue(all(row["rule_number"] == "default" for row in rows))
+        self.assertTrue(all(row["port"] == "80" for row in rows))
+        self.assertEqual(
+            list(rows[0]), ["time", "IP", "protocol", "port", "action", "rule_number"]
+        )
 
     def test_legacy_rules_are_backed_up_converted_and_sorted_by_specificity(self):
         old_data = (

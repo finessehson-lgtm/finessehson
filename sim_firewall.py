@@ -1,10 +1,14 @@
+import csv
 import ipaddress
 import json
 import random  # Used to generate random IP addresses and numbers.
+from datetime import datetime, timezone
 from pathlib import Path
 
 
 RULES_FILE = Path(__file__).with_name("firewall_rules.json")
+LOG_FILE = Path(__file__).with_name("firewall_log.csv")
+COMMON_PORTS = (22, 23, 53, 80, 443)
 
 
 def generate_random_ip():
@@ -96,14 +100,44 @@ def make_rule(ip_range, protocol="any", port="any", action="block"):
 
 
 def check_firewall_rules(ip, protocol, port, rules):
+    return get_firewall_decision(ip, protocol, port, rules)[0]
+
+
+def get_firewall_decision(ip, protocol, port, rules):
     address = ipaddress.IPv4Address(ip)
-    for rule in rules:
+    for rule_number, rule in enumerate(rules, start=1):
         network = parse_rule_network(rule["ip"])
         protocol_matches = rule["protocol"] == "any" or rule["protocol"] == protocol
         port_matches = rule["port"] == "any" or rule["port"] == port
         if address in network and protocol_matches and port_matches:
-            return rule["action"]
-    return "block"
+            return rule["action"], rule_number
+    return "block", "default"
+
+
+def log_decision(ip, protocol, port, action, rule_number):
+    fieldnames = ("time", "IP", "protocol", "port", "action", "rule_number")
+    log_exists = LOG_FILE.exists() and LOG_FILE.stat().st_size > 0
+
+    with LOG_FILE.open("a", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        if not log_exists:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "IP": ip,
+                "protocol": protocol,
+                "port": port,
+                "action": action,
+                "rule_number": rule_number,
+            }
+        )
+
+
+def generate_random_port():
+    if random.random() < 0.9:
+        return random.choice(COMMON_PORTS)
+    return random.randint(1, 65535)
 
 
 def backup_rules_file():
@@ -287,8 +321,12 @@ def test_ip(firewall_rules):
         return
     protocol, port = packet_details
 
-    action = check_firewall_rules(ip, protocol, port, firewall_rules)
-    print(f"IP: {ip}, Protocol: {protocol}, Port: {port}, Action: {action}")
+    action, rule_number = get_firewall_decision(ip, protocol, port, firewall_rules)
+    log_decision(ip, protocol, port, action, rule_number)
+    print(
+        f"IP: {ip}, Protocol: {protocol}, Port: {port}, Action: {action}, "
+        f"Rule: {rule_number}"
+    )
 
 
 def run_simulation(firewall_rules):
@@ -296,9 +334,15 @@ def run_simulation(firewall_rules):
     for _ in range(12):
         random_ip = generate_random_ip()
         protocol = random.choice(("tcp", "udp"))
-        port = random.randint(1, 65535)
-        action = check_firewall_rules(random_ip, protocol, port, firewall_rules)
-        print(f"IP: {random_ip}, Protocol: {protocol}, Port: {port}, Action: {action}")
+        port = generate_random_port()
+        action, rule_number = get_firewall_decision(
+            random_ip, protocol, port, firewall_rules
+        )
+        log_decision(random_ip, protocol, port, action, rule_number)
+        print(
+            f"IP: {random_ip}, Protocol: {protocol}, Port: {port}, "
+            f"Action: {action}, Rule: {rule_number}"
+        )
 
 
 def main():
