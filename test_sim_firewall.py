@@ -23,10 +23,47 @@ class FirewallRuleTests(unittest.TestCase):
     def test_missing_file_creates_default_any_protocol_rules(self):
         rules = sim_firewall.load_rules()
 
-        self.assertEqual(len(rules), 7)
-        self.assertTrue(all(rule["protocol"] == "any" for rule in rules))
-        self.assertTrue(all(rule["port"] == "any" for rule in rules))
-        self.assertTrue(all(rule["action"] == "block" for rule in rules))
+        self.assertEqual(len(rules), 9)
+        self.assertEqual(
+            [rule["ip"] for rule in rules[:7]],
+            [
+                "192.168.1.1",
+                "192.168.1.4",
+                "192.168.1.9",
+                "192.168.1.13",
+                "192.168.1.16",
+                "192.168.1.19",
+                "192.168.1.25",
+            ],
+        )
+        self.assertTrue(all(rule["action"] == "block" for rule in rules[:7]))
+        self.assertEqual(
+            rules[7:],
+            [
+                sim_firewall.make_rule("192.168.1.0/24", "tcp", 80, "allow"),
+                sim_firewall.make_rule("192.168.1.0/24", "tcp", 443, "allow"),
+            ],
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.2", "tcp", 80, rules),
+            "allow",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.2", "tcp", 443, rules),
+            "allow",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.2", "tcp", 22, rules),
+            "block",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.2", "udp", 80, rules),
+            "block",
+        )
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("192.168.1.1", "tcp", 80, rules),
+            "block",
+        )
         self.assertTrue(self.rules_path.exists())
 
     def test_first_matching_rule_wins_across_protocol_and_port(self):
@@ -49,7 +86,13 @@ class FirewallRuleTests(unittest.TestCase):
         )
         self.assertEqual(
             sim_firewall.check_firewall_rules("192.168.2.17", "tcp", 443, rules),
-            "allow",
+            "block",
+        )
+
+    def test_unmatched_packet_is_blocked(self):
+        self.assertEqual(
+            sim_firewall.check_firewall_rules("203.0.113.1", "udp", 53, []),
+            "block",
         )
 
     def test_add_rule_inserts_at_selected_position_and_saves(self):
@@ -151,6 +194,17 @@ class FirewallRuleTests(unittest.TestCase):
         sim_firewall.save_rules(rules)
 
         self.assertEqual(sim_firewall.load_rules(), expected)
+
+    def test_loading_existing_ordered_file_does_not_modify_it(self):
+        original_data = json.dumps(
+            [sim_firewall.make_rule("192.168.1.1", "tcp", 80, "block")],
+            indent=2,
+        ).encode("utf-8")
+        self.rules_path.write_bytes(original_data)
+
+        sim_firewall.load_rules()
+
+        self.assertEqual(self.rules_path.read_bytes(), original_data)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ A lightweight command-line firewall simulation written in Python. Users create t
 - Choose where a new rule is inserted and remove rules by number
 - Save rules between runs in a JSON file
 - Simulate traffic with random IP addresses, protocols, and ports
-- Default allow behavior for unmatched IP addresses
+- Default block behavior for unmatched traffic
+- Default TCP allow rules for ports 80 and 443 on `192.168.1.0/24`
 - Simple menu-based command-line interface
 - No external dependencies
 
@@ -100,14 +101,16 @@ For example:
 ]
 ```
 
-The list order matters: a rule at the top gets checked first. When the program finds the old dictionary-style file, it first saves a backup named `firewall_rules.json.backup` (or the next unused numbered backup name), then converts old entries to rules with protocol and port set to `any`. Converted rules are ordered from most to least specific.
+The list order matters: a rule at the top gets checked first. When a new rules file is created, it starts with the seven individual blocked addresses, followed by TCP allow rules for ports 80 and 443 across `192.168.1.0/24`. The specific blocks come first, so they still block those addresses even on the allowed ports. If no rule matches, traffic is blocked.
+
+When the program finds the old dictionary-style file, it first saves a backup named `firewall_rules.json.backup` (or the next unused numbered backup name), then converts old entries with protocol and port set to `any`. Existing ordered rule files are loaded without being rewritten.
 
 ## How It Works
 
-1. When the program starts, it reads its ordered rules from `firewall_rules.json`, or creates the default rules if the file is missing.
+1. When the program starts, it reads its ordered rules from `firewall_rules.json`, or creates seven specific block rules and two TCP web-port allow rules if the file is missing.
 2. Adding a rule inserts it at the chosen position; removing a rule uses its displayed number. Changes are saved to the JSON file.
 3. When an old dictionary-style file is found, the program makes a backup before converting its rules to the new format.
-4. For each packet, `check_firewall_rules()` checks IP range, protocol, and destination port in order. The first matching rule decides; if nothing matches, traffic is allowed.
+4. For each packet, `check_firewall_rules()` checks IP range, protocol, and destination port in order. The first matching rule decides; if nothing matches, traffic is blocked.
 
 ## Project Structure
 

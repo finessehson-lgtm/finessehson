@@ -103,7 +103,7 @@ def check_firewall_rules(ip, protocol, port, rules):
         port_matches = rule["port"] == "any" or rule["port"] == port
         if address in network and protocol_matches and port_matches:
             return rule["action"]
-    return "allow"
+    return "block"
 
 
 def backup_rules_file():
@@ -137,6 +137,8 @@ def load_rules():
             make_rule("192.168.1.16"),
             make_rule("192.168.1.19"),
             make_rule("192.168.1.25"),
+            make_rule("192.168.1.0/24", "tcp", 80, "allow"),
+            make_rule("192.168.1.0/24", "tcp", 443, "allow"),
         ]
         save_rules(firewall_rules)
         return firewall_rules
