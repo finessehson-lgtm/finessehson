@@ -20,14 +20,38 @@ def is_valid_ipv4(ip):
         return False
 
 
+def parse_rule_network(rule):
+    if "/" in rule:
+        return ipaddress.IPv4Network(rule, strict=False)
+    return ipaddress.IPv4Network(f"{ipaddress.IPv4Address(rule)}/32")
+
+
+def normalize_firewall_rule(rule):
+    if not isinstance(rule, str):
+        return None
+
+    try:
+        network = parse_rule_network(rule)
+    except ValueError:
+        return None
+
+    if "/" in rule:
+        return str(network)
+    return str(network.network_address)
+
+
 def check_firewall_rules(ip, rules):
-    # Compare the IP with every firewall rule.
+    address = ipaddress.IPv4Address(ip)
+    best_prefix_length = -1
+    best_action = "allow"
+
     for rule_ip, action in rules.items():
-        if ip == rule_ip:
-            # Return the action immediately when a matching rule is found.
-            return action
-    # If no rule matches, allow the IP by default.
-    return "allow"
+        network = parse_rule_network(rule_ip)
+        if address in network and network.prefixlen >= best_prefix_length:
+            best_prefix_length = network.prefixlen
+            best_action = action
+
+    return best_action
 
 
 def load_rules():
@@ -47,15 +71,21 @@ def load_rules():
         save_rules(firewall_rules)
         return firewall_rules
 
-    if not isinstance(firewall_rules, dict) or any(
-        not isinstance(ip, str) or action not in ("block", "allow")
-        for ip, action in firewall_rules.items()
-    ):
+    if not isinstance(firewall_rules, dict):
         raise SystemExit(
-            f"{RULES_FILE.name} must contain IP addresses mapped to 'block' or 'allow'."
+            f"{RULES_FILE.name} must contain IPv4 rules mapped to 'block' or 'allow'."
         )
 
-    return firewall_rules
+    normalized_rules = {}
+    for rule, action in firewall_rules.items():
+        normalized_rule = normalize_firewall_rule(rule)
+        if normalized_rule is None or action not in ("block", "allow"):
+            raise SystemExit(
+                f"{RULES_FILE.name} must contain IPv4 rules mapped to 'block' or 'allow'."
+            )
+        normalized_rules[normalized_rule] = action
+
+    return normalized_rules
 
 
 def save_rules(firewall_rules):
@@ -76,12 +106,10 @@ def list_rules(firewall_rules):
 
 
 def add_rule(firewall_rules):
-    ip = input("Enter IP address: ").strip()
-    if not ip:
-        print("IP address cannot be empty.")
-        return
-    if not is_valid_ipv4(ip):
-        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+    rule_input = input("Enter IPv4 address or CIDR range: ").strip()
+    rule = normalize_firewall_rule(rule_input)
+    if rule is None:
+        print("Invalid rule. Enter an IPv4 address or CIDR range.")
         return
 
     action = input("Enter action (block/allow): ").strip().lower()
@@ -89,23 +117,24 @@ def add_rule(firewall_rules):
         print("Invalid action. Use 'block' or 'allow'.")
         return
 
-    firewall_rules[ip] = action
+    firewall_rules[rule] = action
     save_rules(firewall_rules)
-    print(f"Rule added and saved: {ip} -> {action}")
+    print(f"Rule added and saved: {rule} -> {action}")
 
 
 def remove_rule(firewall_rules):
-    ip = input("Enter IP address to remove: ").strip()
-    if not is_valid_ipv4(ip):
-        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+    rule_input = input("Enter IPv4 address or CIDR range to remove: ").strip()
+    rule = normalize_firewall_rule(rule_input)
+    if rule is None:
+        print("Invalid rule. Enter an IPv4 address or CIDR range.")
         return
 
-    if ip in firewall_rules:
-        del firewall_rules[ip]
+    if rule in firewall_rules:
+        del firewall_rules[rule]
         save_rules(firewall_rules)
-        print(f"Rule removed and saved: {ip}")
+        print(f"Rule removed and saved: {rule}")
     else:
-        print(f"No rule found for {ip}.")
+        print(f"No rule found for {rule}.")
 
 
 def test_ip(firewall_rules):
