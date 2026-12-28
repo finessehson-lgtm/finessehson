@@ -1,11 +1,13 @@
 # Python Firewall Simulator
 
-A lightweight command-line firewall simulation written in Python. The project generates random IP addresses and checks them against a predefined set of blocked addresses. It demonstrates basic firewall rule matching, default allow behavior, and random traffic generation in a simple command-line application.
+A lightweight command-line firewall simulation written in Python. Users create their own allow and block rules, which are saved in a local JSON file. The project also generates random IP addresses and demonstrates basic firewall rule matching and traffic simulation.
 
 ## Features
 
 - Interactive rule editor
 - Add, remove, list, and test firewall rules
+- Check entered addresses are valid IPv4 addresses
+- Save rules between runs in a JSON file
 - Simulate traffic against 12 randomly generated IP addresses
 - Default allow behavior for unmatched IP addresses
 - Simple menu-based command-line interface
@@ -49,7 +51,7 @@ Select an option from the menu by entering its number and pressing **Enter**:
 Choose an option: 2
 Enter IP address: 192.168.1.50
 Enter action (block/allow): block
-Rule added: 192.168.1.50 -> block
+Rule added and saved: 192.168.1.50 -> block
 
 Choose an option: 4
 Enter IP address to test: 192.168.1.50
@@ -60,19 +62,33 @@ To view all configured rules, enter `1`:
 
 ```text
 ================ FIREWALL RULES =================
-Total rules: 7
-  192.168.1.1: block
-  192.168.1.4: block
-  192.168.1.9: block
+Total rules: 1
+  192.168.1.50: block
 ================================================
 ```
 
+## The Rules File
+
+The first time you add a rule, the program creates `firewall_rules.json` next to `sim_firewall.py`. This file is like a small notebook: it keeps your rules even after you close the program. When the program starts again, it reads the notebook and puts the rules back into the editor.
+
+For example, after adding two rules, the file looks like this:
+
+```json
+{
+    "192.168.1.50": "block",
+    "192.168.1.60": "allow"
+}
+```
+
+You can use a text editor to look at the file or change its rules. Each IP address is paired with an action: `block` or `allow`. The program saves changes when you add or remove a rule. If you delete the JSON file, the next run starts with an empty rule list again.
+
 ## How It Works
 
-1. The program creates random IP addresses in the `192.168.1.0/24` range.
-2. `check_firewall_rules()` compares each address with the configured rules.
-3. A matching rule returns `block` or `allow`.
-4. An unmatched address is allowed by default.
+1. When the program starts, it reads saved rules from `firewall_rules.json`. If that file does not exist yet, the rule list starts empty.
+2. When a user adds or removes a rule, the program saves the updated list to the JSON file.
+3. Before adding, removing, or testing a rule, the program checks that the entered address is a valid IPv4 address. Invalid input shows a message and returns to the menu.
+4. During a test or simulation, `check_firewall_rules()` compares an IP address with the configured rules.
+5. A matching rule returns `block` or `allow`; an unmatched address is allowed by default.
 
 ## Project Structure
 
@@ -80,20 +96,19 @@ Total rules: 7
 .
 ├── sim_firewall.py
 ├── README.md
+├── firewall_rules.json  (created when the first rule is saved)
 └── .gitignore
 ```
 
 ## Limitations
 
 - This is an educational simulation, not an operating-system or network firewall.
-- Rules are stored in memory and reset when the program exits.
-- The random address generator uses a maximum host value of 20 and does not validate user-entered IP addresses.
+- The random address generator uses a maximum host value of 20.
 - No protocol, port, priority, or CIDR rule support is currently implemented.
 
 ## Future Improvements
 
-- Save rules to JSON or CSV
-- Validate IP addresses and support CIDR ranges
+- Support CIDR ranges
 - Add protocol and port matching
 - Add rule priorities and logging
 - Add automated tests

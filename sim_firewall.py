@@ -1,9 +1,24 @@
+import ipaddress
+import json
 import random  # Used to generate random IP addresses and numbers.
+from pathlib import Path
+
+
+RULES_FILE = Path(__file__).with_name("firewall_rules.json")
 
 
 def generate_random_ip():
     # Build an IP address using a random number for the last section.
     return f"192.168.1.{random.randint(0,20)}"
+
+
+def is_valid_ipv4(ip):
+    try:
+        ipaddress.IPv4Address(ip)
+        return True
+    except ipaddress.AddressValueError:
+        return False
+
 
 def check_firewall_rules(ip, rules):
     # Compare the IP with every firewall rule.
@@ -13,6 +28,30 @@ def check_firewall_rules(ip, rules):
             return action
     # If no rule matches, allow the IP by default.
     return "allow"
+
+
+def load_rules():
+    try:
+        with RULES_FILE.open("r", encoding="utf-8") as file:
+            firewall_rules = json.load(file)
+    except FileNotFoundError:
+        return {}
+
+    if not isinstance(firewall_rules, dict) or any(
+        not isinstance(ip, str) or action not in ("block", "allow")
+        for ip, action in firewall_rules.items()
+    ):
+        raise SystemExit(
+            f"{RULES_FILE.name} must contain IP addresses mapped to 'block' or 'allow'."
+        )
+
+    return firewall_rules
+
+
+def save_rules(firewall_rules):
+    with RULES_FILE.open("w", encoding="utf-8") as file:
+        json.dump(firewall_rules, file, indent=4)
+        file.write("\n")
 
 def list_rules(firewall_rules):
     if not firewall_rules:
@@ -31,6 +70,9 @@ def add_rule(firewall_rules):
     if not ip:
         print("IP address cannot be empty.")
         return
+    if not is_valid_ipv4(ip):
+        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+        return
 
     action = input("Enter action (block/allow): ").strip().lower()
     if action not in ("block", "allow"):
@@ -38,20 +80,30 @@ def add_rule(firewall_rules):
         return
 
     firewall_rules[ip] = action
-    print(f"Rule added: {ip} -> {action}")
+    save_rules(firewall_rules)
+    print(f"Rule added and saved: {ip} -> {action}")
 
 
 def remove_rule(firewall_rules):
     ip = input("Enter IP address to remove: ").strip()
+    if not is_valid_ipv4(ip):
+        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+        return
+
     if ip in firewall_rules:
         del firewall_rules[ip]
-        print(f"Rule removed: {ip}")
+        save_rules(firewall_rules)
+        print(f"Rule removed and saved: {ip}")
     else:
         print(f"No rule found for {ip}.")
 
 
 def test_ip(firewall_rules):
     ip = input("Enter IP address to test: ").strip()
+    if not is_valid_ipv4(ip):
+        print("Invalid IPv4 address. Please enter a valid IPv4 address.")
+        return
+
     action = check_firewall_rules(ip, firewall_rules)
     print(f"IP: {ip}, Action: {action}")
 
@@ -66,16 +118,7 @@ def run_simulation(firewall_rules):
 
 
 def main():
-    # Store IP addresses and their firewall actions.
-    firewall_rules = {
-        "192.168.1.1": "block",
-        "192.168.1.4": "block",
-        "192.168.1.9": "block",
-        "192.168.1.25": "block",
-        "192.168.1.13": "block",
-        "192.168.1.16": "block",
-        "192.168.1.19": "block",
-    }
+    firewall_rules = load_rules()
 
     while True:
         print("\nFirewall Rule Editor")
