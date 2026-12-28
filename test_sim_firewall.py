@@ -186,6 +186,85 @@ class FirewallRuleTests(unittest.TestCase):
             list(rows[0]), ["time", "IP", "protocol", "port", "action", "rule_number"]
         )
 
+    def test_summary_handles_missing_empty_and_header_only_logs(self):
+        for prepare_log in (
+            lambda: None,
+            lambda: self.log_path.touch(),
+            lambda: self.log_path.write_text("action,IP,port\n", encoding="utf-8"),
+        ):
+            with self.subTest(prepare_log=prepare_log):
+                self.log_path.unlink(missing_ok=True)
+                prepare_log()
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    sim_firewall.summarize_log()
+                self.assertIn("No firewall log entries to summarize.", output.getvalue())
+
+    def test_summary_counts_decisions_and_lists_top_five_blocked_items(self):
+        blocked_events = [
+            ("192.0.2.1", 80),
+            ("192.0.2.1", 80),
+            ("192.0.2.1", 80),
+            ("192.0.2.2", 443),
+            ("192.0.2.2", 443),
+            ("192.0.2.3", 22),
+            ("192.0.2.4", 22),
+            ("192.0.2.5", 53),
+            ("192.0.2.6", 23),
+            ("192.0.2.7", 21),
+        ]
+        with self.log_path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=["time", "IP", "protocol", "port", "action", "rule_number"],
+            )
+            writer.writeheader()
+            for ip, port in blocked_events:
+                writer.writerow(
+                    {
+                        "time": "2026-12-28T12:00:00+00:00",
+                        "IP": ip,
+                        "protocol": "tcp",
+                        "port": port,
+                        "action": "block",
+                        "rule_number": "1",
+                    }
+                )
+            writer.writerow(
+                {
+                    "time": "2026-12-28T12:00:00+00:00",
+                    "IP": "198.51.100.1",
+                    "protocol": "tcp",
+                    "port": 443,
+                    "action": "allow",
+                    "rule_number": "2",
+                }
+            )
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            sim_firewall.summarize_log()
+        report = output.getvalue()
+
+        self.assertIn("Total allowed: 1", report)
+        self.assertIn("Total blocked: 10", report)
+        self.assertIn("192.0.2.1: 3", report)
+        self.assertIn("192.0.2.2: 2", report)
+        self.assertIn("80: 3", report)
+        self.assertIn("443: 2", report)
+        self.assertNotIn("192.0.2.7", report)
+        self.assertNotIn("21: 1", report)
+        self.assertNotIn("198.51.100.1", report)
+
+    def test_menu_option_shows_log_summary(self):
+        output = io.StringIO()
+        with patch.object(sim_firewall, "load_rules", return_value=[]):
+            with patch("builtins.input", side_effect=["6", "7"]):
+                with contextlib.redirect_stdout(output):
+                    sim_firewall.main()
+
+        self.assertIn("No firewall log entries to summarize.", output.getvalue())
+
     def test_legacy_rules_are_backed_up_converted_and_sorted_by_specificity(self):
         old_data = (
             '{"192.168.1.0/24": "block", "192.168.1.16/28": "allow", '

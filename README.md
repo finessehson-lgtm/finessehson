@@ -48,7 +48,8 @@ Select an option from the menu by entering its number and pressing **Enter**:
 3. Remove rule by number
 4. Test IP address
 5. Run traffic simulation
-6. Exit
+6. Summarize firewall log
+7. Exit
 ```
 
 ### Example
@@ -110,6 +111,8 @@ The list order matters: a rule at the top gets checked first. When a new rules f
 The **Test IP** option and every packet in the traffic simulation append a row to `firewall_log.csv`. Each row includes a UTC timestamp, IP address, protocol, destination port, decision, and the matching rule number. If no rule matches, the rule number is recorded as `default`.
 
 The simulation chooses one of the common ports `22`, `23`, `53`, `80`, or `443` 90% of the time. The remaining 10% uses a random port. The generated CSV log and rule-file backups are excluded from Git by `.gitignore`.
+
+Choose **6. Summarize firewall log** to see the total allowed and blocked events, plus the five IP addresses and destination ports blocked most often. If the log is missing or has no entries, the program says there is nothing to summarize. Only blocked events are included in the IP and port rankings.
 
 When the program finds the old dictionary-style file, it first saves a backup named `firewall_rules.json.backup` (or the next unused numbered backup name), then converts old entries with protocol and port set to `any`. Existing ordered rule files are loaded without being rewritten.
 

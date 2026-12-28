@@ -1,4 +1,5 @@
 import csv
+from collections import Counter
 import ipaddress
 import json
 import random  # Used to generate random IP addresses and numbers.
@@ -132,6 +133,47 @@ def log_decision(ip, protocol, port, action, rule_number):
                 "rule_number": rule_number,
             }
         )
+
+
+def summarize_log():
+    if not LOG_FILE.exists() or LOG_FILE.stat().st_size == 0:
+        print("No firewall log entries to summarize.")
+        return
+
+    total_allowed = 0
+    total_blocked = 0
+    blocked_ips = Counter()
+    blocked_ports = Counter()
+
+    with LOG_FILE.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        if not reader.fieldnames:
+            print("No firewall log entries to summarize.")
+            return
+
+        for row in reader:
+            action = row.get("action", "").strip().lower()
+            if action == "allow":
+                total_allowed += 1
+            elif action == "block":
+                total_blocked += 1
+                blocked_ips[row.get("IP", "")] += 1
+                blocked_ports[row.get("port", "")] += 1
+
+    if total_allowed == 0 and total_blocked == 0:
+        print("No firewall log entries to summarize.")
+        return
+
+    print("\n=============== FIREWALL LOG SUMMARY ===============")
+    print(f"Total allowed: {total_allowed}")
+    print(f"Total blocked: {total_blocked}")
+    print("Top blocked IPs:")
+    for ip, count in blocked_ips.most_common(5):
+        print(f"  {ip}: {count}")
+    print("Top blocked ports:")
+    for port, count in blocked_ports.most_common(5):
+        print(f"  {port}: {count}")
+    print("====================================================")
 
 
 def generate_random_port():
@@ -355,7 +397,8 @@ def main():
         print("3. Remove rule by number")
         print("4. Test IP address")
         print("5. Run traffic simulation")
-        print("6. Exit")
+        print("6. Summarize firewall log")
+        print("7. Exit")
 
         choice = input("Choose an option: ").strip()
 
@@ -370,10 +413,12 @@ def main():
         elif choice == "5":
             run_simulation(firewall_rules)
         elif choice == "6":
+            summarize_log()
+        elif choice == "7":
             print("Exiting firewall rule editor.")
             break
         else:
-            print("Invalid option. Choose a number from 1 to 6.")
+            print("Invalid option. Choose a number from 1 to 7.")
 
 # Run main() only when this file is executed directly.
 if __name__ == "__main__":
